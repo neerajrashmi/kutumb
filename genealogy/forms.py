@@ -1,6 +1,7 @@
 # apps/genealogy/forms.py
 from datetime import date
 from decimal import Decimal
+import json
 from django import forms
 from django.db import transaction
 from django.db.models import Q
@@ -51,10 +52,20 @@ class IndividualCompositeForm(forms.ModelForm):
     gender = forms.ChoiceField(choices=IndividualDetail.GENDER_CHOICES, widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_gender'}))
     parent_marriage = DescriptiveMarriageChoiceField(queryset=MarriageDetail.objects.all(), required=False, label="Lineage Union", widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_parent_marriage'}))
 
-    # Parents Quick-Assign / Create (supports First, Middle, Last names)
-    assign_father = DescriptiveIndividualChoiceField(queryset=IndividualDetail.objects.none(), required=False, widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_assign_father'}))
+    # Parents Quick-Assign / Create (Item 2: Clear 'Select Father' / 'Select Mother' empty labels)
+    assign_father = DescriptiveIndividualChoiceField(
+        queryset=IndividualDetail.objects.none(),
+        required=False,
+        empty_label="Select Father",
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_assign_father'})
+    )
     new_father_name = forms.CharField(max_length=255, required=False, widget=forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'New Father (First Middle Last)', 'id': 'id_new_father_name'}))
-    assign_mother = DescriptiveIndividualChoiceField(queryset=IndividualDetail.objects.none(), required=False, widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_assign_mother'}))
+    assign_mother = DescriptiveIndividualChoiceField(
+        queryset=IndividualDetail.objects.none(),
+        required=False,
+        empty_label="Select Mother",
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm', 'id': 'id_assign_mother'})
+    )
     new_mother_name = forms.CharField(max_length=255, required=False, widget=forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'New Mother (First Middle Last)', 'id': 'id_new_mother_name'}))
 
     # Profile Photo
@@ -126,7 +137,6 @@ class IndividualCompositeForm(forms.ModelForm):
         current_gender = None
 
         if self.instance and self.instance.pk:
-																																												
             self._original_parent_marriage_id = self.instance.parent_marriage_id
             all_inds = all_inds.exclude(pk=self.instance.pk)
             current_gender = self.instance.gender
@@ -137,7 +147,6 @@ class IndividualCompositeForm(forms.ModelForm):
                 self.is_gender_locked = True
                 self.fields['gender'].disabled = True
 
-																							 
             if self.instance.parent_marriage:
                 if self.instance.parent_marriage.male_member:
                     self.has_existing_father = True
@@ -153,7 +162,33 @@ class IndividualCompositeForm(forms.ModelForm):
         self.fields['assign_father'].queryset = all_inds.filter(gender='M')
         self.fields['assign_mother'].queryset = all_inds.filter(gender='F')
 
-															 
+        # Build lookup map of existing spouses for every member so selecting Father/Mother auto-shows their spouse
+        spouses_lookup = {}
+        for m in MarriageDetail.objects.select_related('male_member', 'female_member', 'marriage_date', 'marriage_location'):
+            if m.male_member and m.female_member:
+                m_name = " ".join(p for p in [m.male_member.first_name, m.male_member.middle_name, m.male_member.last_name] if p).strip() or m.male_member.individual_id
+                f_name = " ".join(p for p in [m.female_member.first_name, m.female_member.middle_name, m.female_member.last_name] if p).strip() or m.female_member.individual_id
+                m_date_txt = m.marriage_date.original_text if m.marriage_date else ""
+                m_loc_txt = m.marriage_location.original_location if m.marriage_location else ""
+
+                spouses_lookup.setdefault(m.male_member.individual_id, []).append({
+                    'spouse_id': m.female_member.individual_id,
+                    'spouse_name': f_name,
+                    'spouse_gender': 'F',
+                    'marriage_id': m.marriage_id,
+                    'marriage_date': m_date_txt,
+                    'marriage_place': m_loc_txt,
+                })
+                spouses_lookup.setdefault(m.female_member.individual_id, []).append({
+                    'spouse_id': m.male_member.individual_id,
+                    'spouse_name': m_name,
+                    'spouse_gender': 'M',
+                    'marriage_id': m.marriage_id,
+                    'marriage_date': m_date_txt,
+                    'marriage_place': m_loc_txt,
+                })
+        self.parent_spouses_json = json.dumps(spouses_lookup)
+
         if current_gender == 'M':
             self.fields['existing_spouse'].queryset = all_inds.filter(gender='F')
         elif current_gender == 'F':
@@ -161,7 +196,6 @@ class IndividualCompositeForm(forms.ModelForm):
         else:
             self.fields['existing_spouse'].queryset = all_inds
 
-								  
         if self.instance and self.instance.pk:
             self._prefill_date('birth', self.instance.birth_date, self.instance.birth_location)
             self._prefill_date('death', self.instance.death_date, self.instance.death_location)
@@ -190,13 +224,13 @@ class IndividualCompositeForm(forms.ModelForm):
             cleaned_data.get('last_name', '')
         )
 
-        # Requirement 1: An individual cannot have more than one Father or more than one Mother
+        # An individual cannot have more than one Father or more than one Mother
         if self.has_existing_father and (cleaned_data.get('new_father_name') or '').strip():
             raise ValidationError("This individual already has a Father recorded and cannot have more than one Father.")
         if self.has_existing_mother and (cleaned_data.get('new_mother_name') or '').strip():
             raise ValidationError("This individual already has a Mother recorded and cannot have more than one Mother.")
 
-        # Requirement 2: Validate new Father/Mother names (including middle name) before creating records
+        # Validate new Father/Mother names (including middle name) before creating records
         new_f = (cleaned_data.get('new_father_name') or '').strip()
         if new_f and not cleaned_data.get('assign_father'):
             f_fn, f_mn, f_ln = _parse_full_name_parts(new_f)
@@ -243,14 +277,13 @@ class IndividualCompositeForm(forms.ModelForm):
         if not (p_marriage or father or mother or spouse):
             raise ValidationError(
                 "An individual cannot exist disconnected from the tree. You must connect this member "
-                "to a Parent Marriage Union, assign Father/Mother, or connect as a Spouse."
+                "by assigning Father/Mother or connecting as a Spouse."
             )
 
         return cleaned_data
 
     @transaction.atomic
     def save(self, commit=True, user_id=None, locked_parent_marriage=None):
-																										  
         existing_pm = None
         if self._original_parent_marriage_id:
             existing_pm = MarriageDetail.objects.filter(pk=self._original_parent_marriage_id).first()
@@ -293,7 +326,7 @@ class IndividualCompositeForm(forms.ModelForm):
         elif individual.death_location and not d_place:
             individual.death_location = None
 
-        # 3. Direct Father / Mother Assignment (Requirement 1 & Requirement 2)
+        # 3. Direct Father / Mother Assignment
         if existing_pm and existing_pm.male_member:
             father = existing_pm.male_member
         else:
@@ -322,14 +355,12 @@ class IndividualCompositeForm(forms.ModelForm):
                     gender='F'
                 )
 
-																						   
         submitted_pm = None if existing_pm else self.cleaned_data.get('parent_marriage')
         target_pm = locked_parent_marriage or existing_pm or submitted_pm
 
         if father or mother:
             pm = None
 
-																							 
             if target_pm:
                 father_matches = (not target_pm.male_member_id) or (not father) or (target_pm.male_member_id == father.pk)
                 mother_matches = (not target_pm.female_member_id) or (not mother) or (target_pm.female_member_id == mother.pk)
@@ -361,7 +392,6 @@ class IndividualCompositeForm(forms.ModelForm):
                             target_pm.save()
                         pm = target_pm
 
-            # Requirement 3: Creates or reuses single-parent MarriageDetail (e.g., Mar1 with Ind1 + null second parent)
             if not pm:
                 if father and mother:
                     pm = MarriageDetail.objects.filter(male_member=father, female_member=mother).first()
@@ -458,7 +488,6 @@ class IndividualCompositeForm(forms.ModelForm):
                 (target_marriage.male_member_id == individual.pk and not target_marriage.female_member_id) or
                 (target_marriage.female_member_id == individual.pk and not target_marriage.male_member_id)
             ):
-																			
                 existing_pair = MarriageDetail.objects.filter(
                     male_member=male, female_member=female
                 ).exclude(pk=target_marriage.pk).first()

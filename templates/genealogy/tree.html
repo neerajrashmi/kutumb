@@ -86,11 +86,17 @@
     </div>
 
     <div class="tree-controls btn-group-vertical shadow-sm">
-        <button id="btn-zoom-in" class="btn btn-light btn-sm" title="Zoom In"><i class="bi bi-zoom-in"></i></button>
-        <button id="btn-zoom-out" class="btn btn-light btn-sm" title="Zoom Out"><i class="bi bi-zoom-out"></i></button>
-        <button id="btn-reset" class="btn btn-light btn-sm" title="Fit Entire Tree to Screen"><i class="bi bi-arrows-fullscreen"></i></button>
-        <button id="btn-visible-level" class="btn btn-primary btn-sm" title="Visible Level (100% Readable Focus Card)">
-            <i class="bi bi-bullseye me-1"></i>Visible Level
+        <button id="btn-reset" class="btn btn-light btn-sm" title="Fit Entire Tree to Screen">
+            <i class="bi bi-arrows-fullscreen me-1"></i>Fit All
+        </button>
+        <button id="btn-zoom-in" class="btn btn-light btn-sm" title="Zoom In">
+            <i class="bi bi-zoom-in me-1"></i>Zoom In
+        </button>
+        <button id="btn-zoom-out" class="btn btn-light btn-sm" title="Zoom Out">
+            <i class="bi bi-zoom-out me-1"></i>Zoom Out
+        </button>
+        <button id="btn-fit-visible" class="btn btn-primary btn-sm" title="Fit 5-Generation View Centered on Focus Card">
+            <i class="bi bi-bullseye me-1"></i>Fit Visible
         </button>
     </div>
 
@@ -569,6 +575,7 @@ document.addEventListener("DOMContentLoaded", function () {
         };
     }
 
+    // 1. Fit All: Scales entire multi-generational tree into the visible viewport
     function fitEntireTreeToScreen(duration = 450) {
         const bbox = g.node().getBBox();
         if (!bbox || bbox.width === 0 || bbox.height === 0) return;
@@ -599,11 +606,19 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // Zooms to 100% readable scale (1.0) keeping ONLY the Focus Card centered in the viewport
-    function zoomToVisibleLevel(duration = 400) {
+    // 4. Fit Visible: 5-Generation optimum readable zoom level (~0.60 / 60%) centered on Focus Card
+    function fitVisible5GenLevel(duration = 0) {
         const containerWidth = container.clientWidth;
         const containerHeight = container.clientHeight;
-        const targetScale = 1.0;
+        const isH = (currentOrientation === "H");
+
+        // Span required to fit 5 generations (4 steps + 1 card + margin)
+        const fiveGenSpan = isH ? (4 * genStepH + cardWidth + 80) : (4 * genStepV + cardHeight + 80);
+        const availableViewport = isH ? containerWidth : containerHeight;
+
+        // Target ~0.60 (60%), clamped between 0.55 and 0.65 for optimal 5-generation readability
+        let targetScale = availableViewport / fiveGenSpan;
+        targetScale = Math.max(0.55, Math.min(0.65, targetScale));
 
         const focusCenterX = lastFocusCoords.x + cardWidth / 2;
         const focusCenterY = lastFocusCoords.y + cardHeight / 2;
@@ -620,10 +635,12 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    // Wire the 4 toolbar controls
+    document.getElementById("btn-reset").addEventListener("click", () => fitEntireTreeToScreen(350));
     document.getElementById("btn-zoom-in").addEventListener("click", () => svg.transition().call(zoom.scaleBy, 1.25));
     document.getElementById("btn-zoom-out").addEventListener("click", () => svg.transition().call(zoom.scaleBy, 0.8));
-    document.getElementById("btn-reset").addEventListener("click", () => fitEntireTreeToScreen(350));
-    document.getElementById("btn-visible-level").addEventListener("click", () => zoomToVisibleLevel(350));
+    document.getElementById("btn-fit-visible").addEventListener("click", () => fitVisible5GenLevel(350));
+
     document.getElementById("btnCenterOnMe").addEventListener("click", () => loadTree(userRootId));
     document.getElementById("btnPrintTree").addEventListener("click", () => {
         fitEntireTreeToScreen(0);
@@ -995,8 +1012,9 @@ document.addEventListener("DOMContentLoaded", function () {
                     });
                 }
 
+                // Default to Fit Visible (5-generation optimum level ~0.60) centered on Focus Card
                 requestAnimationFrame(() => {
-                    fitEntireTreeToScreen(0);
+                    fitVisible5GenLevel(0);
                 });
             })
             .catch(err => console.error("Error loading tree data:", err));

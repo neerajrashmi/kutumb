@@ -34,7 +34,7 @@
 
 {% block content %}
 <div class="container-fluid px-3 py-2" style="max-width: 1240px;">
-    <!-- Top Bar -->
+    <!-- Top Bar (Item 3: Removed duplicate Add Child button beside Contacts) -->
     <div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
         <div>
             <h5 class="fw-bold text-primary mb-0 d-inline-block">
@@ -49,9 +49,6 @@
         </div>
         <div class="d-flex gap-1">
             {% if individual and individual.pk %}
-                <a href="{% url 'genealogy:individual_add' %}?parent_id={{ individual.individual_id }}" class="btn btn-success btn-sm py-0 px-2">
-                    <i class="bi bi-person-plus me-1"></i>Add Child
-                </a>
                 <a href="{% url 'contacts:manage_contacts' individual.individual_id %}" class="btn btn-outline-primary btn-sm py-0 px-2">
                     <i class="bi bi-telephone me-1"></i>Contacts
                 </a>
@@ -81,7 +78,7 @@
             <!-- LEFT COLUMN: Profile Photo, Demographics, Birth, Death        -->
             <!-- ============================================================== -->
             <div class="col-lg-5">
-                <!-- 1. Identity & Demographics -->
+                <!-- 1. Identity & Demographics (Item 1: Removed Attach to Lineage Union section) -->
                 <div class="compact-card p-2 mb-2">
                     <div class="section-title mb-2">1. Identity & Demographics</div>
                     <div class="d-flex align-items-start gap-2 mb-2">
@@ -136,13 +133,6 @@
                                 <small class="text-muted d-block" style="font-size: 0.7rem;"><i class="bi bi-lock-fill text-warning"></i> Locked by union</small>
                             {% endif %}
                         </div>
-                        {# Show Attach to Lineage Union ONLY when parent_marriage is null AND no father/mother/preselected_parent is entered #}
-                        {% if not individual.parent_marriage_id and not father and not mother and not preselected_parent %}
-                        <div class="col-md-8" id="attach_lineage_union_wrapper">
-                            <label class="form-label small fw-semibold mb-0">Attach to Lineage Union (M000000X)</label>
-                            {{ form.parent_marriage }}
-                        </div>
-                        {% endif %}
                     </div>
                 </div>
 
@@ -290,12 +280,13 @@
                                 </div>
                             </div>
                         {% else %}
-                            <div class="p-2 border rounded bg-light" style="width: 225px; min-height: 95px;">
+                            <div class="p-2 border rounded bg-light" style="width: 230px; min-height: 95px;">
                                 <span class="badge bg-secondary mb-1">Father: Unrecorded</span>
                                 {{ form.assign_father }}
                                 {% if not preselected_parent or preselected_parent.gender != 'M' %}
                                     <div class="mt-1" id="new_father_wrapper">{{ form.new_father_name }}</div>
                                 {% endif %}
+                                <div id="father_spouse_hint" class="small text-primary mt-1 d-none"></div>
                             </div>
                         {% endif %}
 
@@ -335,16 +326,18 @@
                                 </div>
                             </div>
                         {% else %}
-                            <div class="p-2 border rounded bg-light" style="width: 225px; min-height: 95px;">
+                            <div class="p-2 border rounded bg-light" style="width: 230px; min-height: 95px;">
                                 <span class="badge bg-secondary mb-1">Mother: Unrecorded</span>
                                 {{ form.assign_mother }}
                                 {% if not preselected_parent or preselected_parent.gender != 'F' %}
                                     <div class="mt-1" id="new_mother_wrapper">{{ form.new_mother_name }}</div>
                                 {% endif %}
+                                <div id="mother_spouse_hint" class="small text-primary mt-1 d-none"></div>
                             </div>
                         {% endif %}
                     </div>
                 </div>
+
                 <!-- 5. Spouses & Children with Visual Tree Cards -->
                 {% if individual and individual.pk %}
                     <div class="compact-card p-2 mb-2">
@@ -569,6 +562,8 @@
 <script src="https://cdn.jsdelivr.net/npm/tom-select@2.3.1/dist/js/tom-select.complete.min.js"></script>
 
 <script>
+const PARENT_SPOUSES_MAP = {{ form.parent_spouses_json|default:"{}"|safe }};
+
 function editMarriageDetails(marriageId, precision, startDate, endDate, yearVal, yearMonth, place, placeId, formattedAddr, lat, lng) {
     const editInput = document.getElementById('id_edit_marriage_id');
     const targetSpouseInput = document.getElementById('id_target_spouse_marriage_id');
@@ -861,23 +856,22 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 
-    // TomSelect & Parent Mutual Exclusivity (Requirement 1)
+    // TomSelect for Father & Mother (Item 2: 'Select Father' / 'Select Mother' + auto-show existing spouse)
     const tsConfig = { create: false, maxItems: 1, allowEmptyOption: true, sortField: { field: "text", direction: "asc" } };
-    const selMarriage = document.getElementById("id_parent_marriage");
-    let marriageTomSelect = null;
-    if (selMarriage) {
-        marriageTomSelect = new TomSelect(selMarriage, Object.assign({}, tsConfig, { placeholder: "Search marriage..." }));
-    }
     const selFather = document.getElementById("id_assign_father");
     const newFatherInput = document.getElementById("id_new_father_name");
     const newFatherWrapper = document.getElementById("new_father_wrapper");
+    const fatherSpouseHint = document.getElementById("father_spouse_hint");
+
     const selMother = document.getElementById("id_assign_mother");
     const newMotherInput = document.getElementById("id_new_mother_name");
     const newMotherWrapper = document.getElementById("new_mother_wrapper");
-    const lineageUnionWrapper = document.getElementById("attach_lineage_union_wrapper");
+    const motherSpouseHint = document.getElementById("mother_spouse_hint");
 
-    function updateParentFieldStates() {
-        // Hide/clear 'New Father' if an existing father is selected in dropdown
+    let fatherTomSelect = null;
+    let motherTomSelect = null;
+
+    function updateParentFieldStates(changedRole) {
         if (newFatherWrapper && selFather) {
             if (selFather.value) {
                 newFatherWrapper.classList.add("d-none");
@@ -886,7 +880,6 @@ document.addEventListener("DOMContentLoaded", function () {
                 newFatherWrapper.classList.remove("d-none");
             }
         }
-        // Hide/clear 'New Mother' if an existing mother is selected in dropdown
         if (newMotherWrapper && selMother) {
             if (selMother.value) {
                 newMotherWrapper.classList.add("d-none");
@@ -895,39 +888,73 @@ document.addEventListener("DOMContentLoaded", function () {
                 newMotherWrapper.classList.remove("d-none");
             }
         }
-        // Hide Attach to Lineage Union if any parent input is populated
-        if (lineageUnionWrapper) {
-            const hasParentInput = Boolean(
-                (selFather && selFather.value) ||
-                (newFatherInput && newFatherInput.value.trim()) ||
-                (selMother && selMother.value) ||
-                (newMotherInput && newMotherInput.value.trim())
-            );
-            if (hasParentInput) {
-                lineageUnionWrapper.classList.add("d-none");
-                if (marriageTomSelect) marriageTomSelect.clear(true);
-                else if (selMarriage) selMarriage.value = "";
+
+        // When Father is selected and has an existing spouse, display spouse info & auto-select Mother if empty
+        if (fatherSpouseHint && selFather) {
+            const fId = selFather.value;
+            const spouses = (fId && PARENT_SPOUSES_MAP[fId]) ? PARENT_SPOUSES_MAP[fId] : [];
+            if (spouses.length > 0) {
+                const sp = spouses[0];
+                const mMeta = (sp.marriage_date || sp.marriage_place)
+                    ? ` (m. ${sp.marriage_date || ''}${sp.marriage_place ? ' @ ' + sp.marriage_place : ''})`
+                    : '';
+                fatherSpouseHint.innerHTML = `<i class="bi bi-heart-fill text-danger me-1"></i>Spouse: <strong>${sp.spouse_name}</strong> (${sp.spouse_id})${mMeta}`;
+                fatherSpouseHint.classList.remove("d-none");
+
+                if (changedRole === 'F' && selMother && !selMother.value) {
+                    if (motherTomSelect) {
+                        motherTomSelect.setValue(sp.spouse_id, true);
+                    } else {
+                        selMother.value = sp.spouse_id;
+                    }
+                    if (newMotherWrapper) newMotherWrapper.classList.add("d-none");
+                }
             } else {
-                lineageUnionWrapper.classList.remove("d-none");
+                fatherSpouseHint.classList.add("d-none");
+                fatherSpouseHint.innerHTML = "";
+            }
+        }
+
+        // When Mother is selected and has an existing spouse, display spouse info & auto-select Father if empty
+        if (motherSpouseHint && selMother) {
+            const mId = selMother.value;
+            const spouses = (mId && PARENT_SPOUSES_MAP[mId]) ? PARENT_SPOUSES_MAP[mId] : [];
+            if (spouses.length > 0) {
+                const sp = spouses[0];
+                const mMeta = (sp.marriage_date || sp.marriage_place)
+                    ? ` (m. ${sp.marriage_date || ''}${sp.marriage_place ? ' @ ' + sp.marriage_place : ''})`
+                    : '';
+                motherSpouseHint.innerHTML = `<i class="bi bi-heart-fill text-danger me-1"></i>Spouse: <strong>${sp.spouse_name}</strong> (${sp.spouse_id})${mMeta}`;
+                motherSpouseHint.classList.remove("d-none");
+
+                if (changedRole === 'M' && selFather && !selFather.value) {
+                    if (fatherTomSelect) {
+                        fatherTomSelect.setValue(sp.spouse_id, true);
+                    } else {
+                        selFather.value = sp.spouse_id;
+                    }
+                    if (newFatherWrapper) newFatherWrapper.classList.add("d-none");
+                }
+            } else {
+                motherSpouseHint.classList.add("d-none");
+                motherSpouseHint.innerHTML = "";
             }
         }
     }
 
     if (selFather) {
-        new TomSelect(selFather, Object.assign({}, tsConfig, {
-            placeholder: "Search father...",
-            onChange: updateParentFieldStates
+        fatherTomSelect = new TomSelect(selFather, Object.assign({}, tsConfig, {
+            placeholder: "Select Father",
+            onChange: () => updateParentFieldStates('F')
         }));
     }
     if (selMother) {
-        new TomSelect(selMother, Object.assign({}, tsConfig, {
-            placeholder: "Search mother...",
-            onChange: updateParentFieldStates
+        motherTomSelect = new TomSelect(selMother, Object.assign({}, tsConfig, {
+            placeholder: "Select Mother",
+            onChange: () => updateParentFieldStates('M')
         }));
     }
-    if (newFatherInput) newFatherInput.addEventListener("input", updateParentFieldStates);
-    if (newMotherInput) newMotherInput.addEventListener("input", updateParentFieldStates);
-    updateParentFieldStates();
+    updateParentFieldStates(null);
 
     const genderSelect = document.getElementById("id_gender");
     const existingSpouseSelect = document.getElementById("id_existing_spouse");

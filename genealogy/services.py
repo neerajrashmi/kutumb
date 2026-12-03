@@ -3,7 +3,7 @@ apps/genealogy/services.py
 Comprehensive Genealogy Tree Service for ancestry traversal, multi-spouse serialization,
 collateral paternal/maternal uncle & aunt branches, and privacy-aware graph generation.
 """
-from datetime import date
+from datetime import date, datetime
 import json
 import re
 from typing import List, Optional
@@ -40,9 +40,7 @@ class GenealogyTreeService:
 
         cleaned_parts = []
         for part in parts:
-            # Strip numeric postal/ZIP codes (e.g., 'NE 68102' -> 'NE', '110001' -> '')
             token = re.sub(r'\b\d{4,6}(?:-\d{4})?\b', '', part).strip()
-            # Strip UK/Canadian alphanumeric postal codes if present
             token = re.sub(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', '', token, flags=re.IGNORECASE).strip()
             token = re.sub(r'\b[A-Z]\d[A-Z]\s*\d[A-Z]\d\b', '', token, flags=re.IGNORECASE).strip()
             if token and not token.isdigit():
@@ -61,11 +59,9 @@ class GenealogyTreeService:
         if not location_obj or not can_view:
             return None
 
-        # 1. Extract from Google Formatted Address if available
         if location_obj.google_formatted_address:
             return cls._extract_city_state_country(location_obj.google_formatted_address)
 
-        # 2. Reverse-geocode from Latitude / Longitude if formatted address is missing
         if location_obj.latitude is not None and location_obj.longitude is not None:
             api_key = getattr(settings, 'GOOGLE_MAPS_API_KEY', '')
             if api_key:
@@ -87,7 +83,6 @@ class GenealogyTreeService:
                 except Exception:
                     pass
 
-        # 3. Fallback if neither Google formatted address nor coordinates are available
         return cls._extract_city_state_country(location_obj.original_location)
 
     @staticmethod
@@ -107,9 +102,53 @@ class GenealogyTreeService:
         return None
 
     @staticmethod
-    def _get_safe_date_display(date_obj, can_view: bool) -> Optional[str]:
-        if date_obj and can_view:
-            return getattr(date_obj, 'original_text', str(date_obj))
+    def _format_dd_mon_yyyy(dt_val: Optional[date]) -> Optional[str]:
+        """Formats a date object strictly as DD-Mon-YYYY (e.g., 05-Nov-1982)."""
+        if not dt_val:
+            return None
+        return dt_val.strftime("%d-%b-%Y")
+
+    @classmethod
+    def _get_safe_date_display(cls, date_obj, can_view: bool) -> Optional[str]:
+        """
+        Item 4 Fix: Enforces consistent DD-Mon-YYYY formatting across all cards
+        for exact, before, after, and between dates.
+        """
+        if not date_obj or not can_view:
+            return None
+
+        prec = getattr(date_obj, 'precision', None)
+        start_d = getattr(date_obj, 'start_date', None)
+        end_d = getattr(date_obj, 'end_date', None)
+        year_v = getattr(date_obj, 'year_val', None)
+
+        if prec == 'EXACT' and start_d:
+            return cls._format_dd_mon_yyyy(start_d)
+        if prec == 'BEFORE' and start_d:
+            return f"Before {cls._format_dd_mon_yyyy(start_d)}"
+        if prec == 'AFTER' and start_d:
+            return f"After {cls._format_dd_mon_yyyy(start_d)}"
+        if prec == 'BETWEEN' and (start_d or end_d):
+            s_txt = cls._format_dd_mon_yyyy(start_d) or "?"
+            e_txt = cls._format_dd_mon_yyyy(end_d) or "?"
+            return f"Between {s_txt} and {e_txt}"
+        if prec == 'YEAR_MONTH' and start_d:
+            return start_d.strftime("%b-%Y")
+        if prec == 'YEAR' and (year_v or start_d):
+            return f"Year {year_v or start_d.year}"
+
+        # Normalize raw ISO/slash strings in original_text if precision is unset
+        raw_txt = (getattr(date_obj, 'original_text', '') or '').strip()
+        if raw_txt:
+            for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y"):
+                try:
+                    return datetime.strptime(raw_txt, fmt).strftime("%d-%b-%Y")
+                except ValueError:
+                    continue
+            return raw_txt
+
+        if start_d:
+            return cls._format_dd_mon_yyyy(start_d)
         return None
 
     @staticmethod
@@ -280,17 +319,14 @@ class GenealogyTreeService:
         node['paternal_uncles_aunts'] = []
         node['maternal_uncles_aunts'] = []
 
-        # Attach Recursive Ancestors to Each Spouse
         for sp in node.get('spouses', []):
             sp['ancestor_tree'] = cls.get_ancestor_tree(sp['individual_id'], max_generations=4, requesting_user_id=requesting_user_id)
 
-        # Parents, Ancestors, Uncles & Aunts (Safely queried via PK lookup)
         if person.parent_marriage_id:
             pm = MarriageDetail.objects.filter(pk=person.parent_marriage_id).first()
             if pm:
                 anc = {'father': None, 'mother': None}
 
-                # Father Branch
                 if pm.male_member_id:
                     father_obj = IndividualDetail.objects.filter(pk=pm.male_member_id).first()
                     if father_obj:
@@ -300,7 +336,6 @@ class GenealogyTreeService:
                             node['parents'].append(anc['father'])
                         node['paternal_uncles_aunts'] = cls.get_collateral_uncles_aunts(father_obj.individual_id, requesting_user_id)
 
-                # Mother Branch
                 if pm.female_member_id:
                     mother_obj = IndividualDetail.objects.filter(pk=pm.female_member_id).first()
                     if mother_obj:
@@ -313,7 +348,6 @@ class GenealogyTreeService:
                 node['ancestor_tree'] = anc
                 node['ancestors'] = anc
 
-                # Focus Person's Siblings
                 sib_qs = IndividualDetail.objects.filter(
                     parent_marriage_id=person.parent_marriage_id
                 ).exclude(pk=person.pk).select_related(
